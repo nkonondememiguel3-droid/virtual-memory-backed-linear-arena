@@ -1,4 +1,31 @@
 #ifndef vmbla_h
 #define vmbla_h
 
+#include <stdbool.h>
+#include <stdint.h>
+
+#if defined(_MSC_VER)
+#define ARENA_ALIGNOF(T) __alignof (T)
+#else
+#define ARENA_ALIGNOF(T) __alignof__ (T)
+#endif
+
+#define ARENA_COMMIT_CHUNK (64 * 1024) // ommit in 64kb steps, not page by page.
+
+typedef struct _arena_
+{
+    uint8_t *base;
+    size_t reserved;
+    size_t committed;
+    size_t used;
+} arena_t;
+
+extern bool arena_init (arena_t *arena, size_t reserve_size);
+extern void *arena_allocate (arena_t *arena, size_t size, size_t align);
+extern void arena_trim (arena_t *arena);
+extern void arena_destroy (arena_t *arena);
+
+#define ARENA_PUSH(a, T) ((T *)arena_allocate ((a), sizeof (T), ARENA_ALIGNOF (T)))
+#define ARENA_PUSH_N(a, T, n) ((T *)arena_allocate ((a), sizeof (T) * (n), ARENA_ALIGNOF (T)))
+
 #endif // vmbla_h

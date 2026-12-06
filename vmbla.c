@@ -1,1 +1,78 @@
 #include "vmbla.h"
+#include <Windows.h>
+#include <stdio.h>
+#include <string.h>
+
+static inline size_t
+arena_align_up (size_t mem_size, size_t align)
+{
+    // align must a power of two.
+    return (mem_size + (align - 1)) & ~(align - 1);
+}
+
+bool
+arena_init (arena_t *arena, size_t reserve_size)
+{
+    SYSTEM_INFO sSysInfo;
+    GetSystemInfo (&sSysInfo);
+    reserve_size = arena_align_up (reserve_size, sSysInfo.dwPageSize); // we've aligned the reserve size requested.
+    // fprintf (stdout, "page size: %lu\n", sSysInfo.dwPageSize);
+
+    void *base = VirtualAlloc (NULL, reserve_size, MEM_RESERVE, PAGE_NOACCESS);
+    if (base == NULL)
+        return false;
+
+    arena->base = (uint8_t *)base;
+    arena->reserved = reserve_size;
+    arena->committed = 0;
+    arena->used = 0;
+
+    return true;
+}
+
+void *
+arena_allocate (arena_t *arena, size_t objSize, size_t align)
+{
+    size_t start = arena_align_up (arena->used, align);
+
+    // overflow-safe bounds checks.
+    if (start > arena->reserved || objSize > arena->reserved - start)
+        return NULL;
+
+    size_t end = start + objSize;
+    if (end > arena->committed)
+        {
+            size_t nCommit = arena_align_up (end, ARENA_COMMIT_CHUNK);
+            if (nCommit > arena->reserved)
+                nCommit = arena->reserved;
+
+            void *p
+                = VirtualAlloc (arena->base + arena->committed, nCommit - arena->committed, MEM_COMMIT, PAGE_READWRITE);
+
+            if (p == NULL)
+                return NULL;
+
+            arena->committed = nCommit;
+        }
+
+    arena->used = end;
+    return arena->base + start;
+}
+
+void
+arena_trim (arena_t *arena)
+{
+    size_t keep = arena_align_up (arena->used, ARENA_COMMIT_CHUNK);
+    if (keep < arena->committed)
+        {
+            VirtualFree (arena->base + keep, arena->committed - keep, MEM_DECOMMIT);
+            arena->committed = keep;
+        }
+}
+
+void
+arena_destroy (arena_t *arena)
+{
+    VirtualFree (arena->base, 0, MEM_RELEASE);
+    memset (arena, 0, sizeof *arena);
+}
