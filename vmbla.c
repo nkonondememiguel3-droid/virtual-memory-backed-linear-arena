@@ -59,6 +59,15 @@ arena_allocate (arena_t *arena, size_t objSize, size_t align)
     return arena->base + start;
 }
 
+void *
+arena_allocate_array (arena_t *arena, size_t elem_size, size_t count, size_t align)
+{
+    if (elem_size != 0 && count > SIZE_MAX / elem_size)
+        return NULL;
+
+    return arena_allocate (arena, elem_size * count, align);
+}
+
 void
 arena_trim (arena_t *arena)
 {
@@ -68,6 +77,19 @@ arena_trim (arena_t *arena)
             VirtualFree (arena->base + keep, arena->committed - keep, MEM_DECOMMIT);
             arena->committed = keep;
         }
+}
+
+size_t
+arena_mark (arena_t *arena)
+{
+    return arena_align_up (arena->used, ARENA_COMMIT_CHUNK);
+}
+
+void
+arena_restore (arena_t *arena, uint8_t marked)
+{
+    if (marked <= arena->used)
+        arena->used = marked;
 }
 
 void

@@ -22,10 +22,13 @@ typedef struct _arena_
 
 extern bool arena_init (arena_t *arena, size_t reserve_size);
 extern void *arena_allocate (arena_t *arena, size_t size, size_t align);
+void *arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t align);
 extern void arena_trim (arena_t *arena);
+extern size_t arena_mark (arena_t *arena);
+extern void arena_restore (arena_t *arena, uint8_t marked);
 extern void arena_destroy (arena_t *arena);
 
 #define ARENA_PUSH(a, T) ((T *)arena_allocate ((a), sizeof (T), ARENA_ALIGNOF (T)))
-#define ARENA_PUSH_N(a, T, n) ((T *)arena_allocate ((a), sizeof (T) * (n), ARENA_ALIGNOF (T)))
+#define ARENA_PUSH_N(a, T, n) ((T *)arena_allocate_array ((a), (n), sizeof (T), ARENA_ALIGNOF (T)))
 
 #endif // vmbla_h
