@@ -11,9 +11,9 @@
 #define ARENA_ALIGNOF(T) __alignof__ (T)
 #endif
 
-#define ARENA_COMMIT_CHUNK (64 * 1024) // commit in 64kb steps, not page by page.
+#define ARENA_COMMIT_CHUNK ((size_t)64 * 1024) // commit in 64kb steps, not page by page.
 
-typedef struct _arena_
+typedef struct arena_s
 {
   uint8_t *base;    // the beginning of the virtual allocated area.
   size_t reserved;  // the entire virtual memory reserved.
@@ -25,6 +25,7 @@ extern bool arena_init (arena_t *arena, size_t reserve_size);
 extern void *arena_allocate (arena_t *arena, size_t size, size_t align);
 extern void *arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t align);
 extern void arena_trim (arena_t *arena);
+// returns the current position; pass it to arena_restore to free everything allocated after it.
 extern size_t arena_mark (arena_t *arena);
 extern void arena_restore (arena_t *arena, size_t marked);
 extern void arena_destroy (arena_t *arena);

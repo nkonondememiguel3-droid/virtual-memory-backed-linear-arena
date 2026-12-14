@@ -31,4 +31,6 @@ target_compile_features(${PROJECT_NAME} PUBLIC c_std_99)
 target_link_libraries(${PROJECT_NAME} PRIVATE vmbla_warnings)
 
 add_executable(test-vmbla main.c)
-target_link_libraries(test-vmbla PRIVATE ${PROJECT_NAME})
+target_link_libraries(test-vmbla PRIVATE ${PROJECT_NAME} vmbla_warnings)
+# lets the test program find the repo files no matter where it is run from.
+target_compile_definitions(test-vmbla PRIVATE VMBLA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

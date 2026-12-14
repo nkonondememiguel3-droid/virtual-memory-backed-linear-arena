@@ -1,21 +1,29 @@
+// MAP_ANONYMOUS and madvise are hidden by glibc under strict -std=c99.
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+    #define _DEFAULT_SOURCE
+#endif
+
 #include "vmbla.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #if defined(_WIN32)
-    #include <Windows.h>
-#else
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
     #include <sys/mman.h>
     #include <unistd.h>
+#else
+    #error "vmbla: unsupported platform (need Windows or a POSIX system with mmap)."
 #endif
-
-#include <stdio.h>
-#include <string.h>
 
 static inline size_t
 arena_align_up (size_t mem_size, size_t align)
 {
-  // align must a power of two.
+  // align must be a power of two.
   return (mem_size + (align - 1)) & ~(align - 1);
 }
 
@@ -31,17 +39,18 @@ arena_init (arena_t *arena, size_t reserve_size)
   SYSTEM_INFO sSysInfo;
   GetSystemInfo (&sSysInfo);
   pageSize = (size_t)sSysInfo.dwPageSize;
-
-#elif defined(__unix__) || defined(__APPLE__)
+#else
   long sysPage = sysconf (_SC_PAGE_SIZE);
   if (sysPage <= 0)
     return false;
 
   pageSize = (size_t)sysPage;
-#endif // if defined
+#endif
 
   if (reserve_size == 0)
     reserve_size = pageSize;
+  else if (reserve_size > SIZE_MAX - (pageSize - 1))
+    return false;
   else
     reserve_size = arena_align_up (reserve_size, pageSize);
 
@@ -50,7 +59,7 @@ arena_init (arena_t *arena, size_t reserve_size)
   base = VirtualAlloc (NULL, reserve_size, MEM_RESERVE, PAGE_NOACCESS);
   if (base == NULL)
     return false;
-#elif defined(__unix__) || defined(__APPLE__)
+#else
   base = mmap (NULL, reserve_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (base == MAP_FAILED)
     return false;
@@ -67,7 +76,7 @@ arena_init (arena_t *arena, size_t reserve_size)
 void *
 arena_allocate (arena_t *arena, size_t objSize, size_t align)
 {
-  if (arena == NULL || align == 0 || (align & (align - 1)) != 0)
+  if (arena == NULL || arena->base == NULL || align == 0 || (align & (align - 1)) != 0)
     return NULL;
 
   if (arena->used > SIZE_MAX - (align - 1)) // check before aligning to prevent wrap around.
@@ -93,10 +102,9 @@ arena_allocate (arena_t *arena, size_t objSize, size_t align)
       uint8_t *commitAddr = arena->base + arena->committed;
 
 #if defined(_WIN32)
-      if (VirtualAlloc (arena->base + arena->committed, nCommit - arena->committed, MEM_COMMIT, PAGE_READWRITE) == NULL)
+      if (VirtualAlloc (commitAddr, commitSize, MEM_COMMIT, PAGE_READWRITE) == NULL)
         return NULL;
-
-#elif defined(__unix__) || defined(__APPLE__)
+#else
       if (mprotect (commitAddr, commitSize, PROT_READ | PROT_WRITE) != 0)
         return NULL;
 #endif
@@ -109,21 +117,42 @@ arena_allocate (arena_t *arena, size_t objSize, size_t align)
 }
 
 void *
-arena_allocate_array (arena_t *arena, size_t elem_size, size_t count, size_t align)
+arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t align)
 {
   if (elem_size != 0 && count > SIZE_MAX / elem_size)
     return NULL;
 
-  return arena_allocate (arena, elem_size * count, align);
+  return arena_allocate (arena, count * elem_size, align);
 }
 
 void
 arena_trim (arena_t *arena)
 {
+  if (arena == NULL || arena->base == NULL)
+    return;
+
+  // reserved is only page-aligned, so rounding up to a chunk can overshoot it.
   size_t keep = arena_align_up (arena->used, ARENA_COMMIT_CHUNK);
+  if (keep > arena->reserved)
+    keep = arena->reserved;
+
   if (keep < arena->committed)
     {
-      VirtualFree (arena->base + keep, arena->committed - keep, MEM_DECOMMIT);
+      uint8_t *addr = arena->base + keep;
+      size_t len = arena->committed - keep;
+
+#if defined(_WIN32)
+      if (VirtualFree (addr, len, MEM_DECOMMIT) == 0)
+        return;
+#else
+      // give the physical pages back, then make the range inaccessible again
+      // so stray accesses fault just like on Windows.
+      if (madvise (addr, len, MADV_DONTNEED) != 0)
+        return;
+      if (mprotect (addr, len, PROT_NONE) != 0)
+        return;
+#endif
+
       arena->committed = keep;
     }
 }
@@ -131,12 +160,18 @@ arena_trim (arena_t *arena)
 size_t
 arena_mark (arena_t *arena)
 {
-  return arena_align_up (arena->used, ARENA_COMMIT_CHUNK);
+  if (arena == NULL)
+    return 0;
+
+  return arena->used;
 }
 
 void
 arena_restore (arena_t *arena, size_t marked)
 {
+  if (arena == NULL)
+    return;
+
   if (marked <= arena->used)
     arena->used = marked;
 }
@@ -144,6 +179,17 @@ arena_restore (arena_t *arena, size_t marked)
 void
 arena_destroy (arena_t *arena)
 {
-  VirtualFree (arena->base, 0, MEM_RELEASE);
+  if (arena == NULL)
+    return;
+
+  if (arena->base != NULL)
+    {
+#if defined(_WIN32)
+      VirtualFree (arena->base, 0, MEM_RELEASE);
+#else
+      munmap (arena->base, arena->reserved);
+#endif
+    }
+
   memset (arena, 0, sizeof *arena);
 }
