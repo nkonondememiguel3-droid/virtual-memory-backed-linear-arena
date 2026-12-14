@@ -1,6 +1,7 @@
 #include "vmbla.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifndef VMBLA_SOURCE_DIR
     #define VMBLA_SOURCE_DIR "."
@@ -101,6 +102,36 @@ main (void)
   if (again != NULL)
     again[(1 << 20) - 1] = 'y';
 
+  // restore rejects positions past used and reports it.
+  size_t here = arena_mark (&arena);
+  CHECK (arena_restore (&arena, here + 1) == false);
+  CHECK (arena.used == here);
+  CHECK (arena_restore (&arena, here) == true);
+
+  // zeroed allocations really are zero, even when they reuse memory freed by a restore.
+  size_t zmark = arena_mark (&arena);
+  unsigned char *junk = ARENA_PUSH_N (&arena, unsigned char, 3000);
+  CHECK (junk != NULL);
+  if (junk != NULL)
+    memset (junk, 0xAB, 3000);
+  CHECK (arena_restore (&arena, zmark));
+  unsigned char *zero = ARENA_PUSH_N_ZERO (&arena, unsigned char, 5000); // 3000 reused + 2000 fresh
+  CHECK (zero != NULL);
+  if (zero != NULL)
+    {
+      int allZero = 1;
+      for (size_t i = 0; i < 5000; i++)
+        allZero &= zero[i] == 0;
+      CHECK (allZero);
+    }
+  double *d = ARENA_PUSH_ZERO (&arena, double);
+  CHECK (d != NULL && *d == 0.0);
+
+  // a second init on a live arena is refused instead of leaking the first reservation.
+  uint8_t *oldBase = arena.base;
+  CHECK (arena_init (&arena, 4096) == false);
+  CHECK (arena.base == oldBase);
+
   // bad inputs are rejected, not crashed on.
   CHECK (arena_allocate (&arena, 16, 3) == NULL);                  // non power-of-two alignment
   CHECK (arena_allocate (&arena, arena.reserved, 1) == NULL);      // larger than what is left
@@ -109,6 +140,20 @@ main (void)
   arena_destroy (&arena);
   CHECK (arena.base == NULL && arena.reserved == 0);
   arena_destroy (&arena); // destroying twice is harmless.
+
+  // alignments larger than a page must give an aligned address, not just an aligned offset.
+  // small reservations land on plain page boundaries, which is where the old code failed.
+  for (int i = 0; i < 8; i++)
+    {
+      arena_t tiny = { 0 };
+      CHECK (arena_init (&tiny, (size_t)256 * 1024));
+      CHECK (arena_allocate (&tiny, 10, 1) != NULL);
+      void *a64k = arena_allocate (&tiny, 64, 65536);
+      CHECK (a64k != NULL && (uintptr_t)a64k % 65536 == 0);
+      void *a8k = arena_allocate (&tiny, 64, 8192);
+      CHECK (a8k != NULL && (uintptr_t)a8k % 8192 == 0);
+      arena_destroy (&tiny);
+    }
 
   if (failures != 0)
     {

@@ -24,6 +24,26 @@
     #error "vmbla: unsupported platform (need Windows or a POSIX system with mmap)."
 #endif
 
+// Under AddressSanitizer, memory released by arena_restore is poisoned so a stale pointer
+// into it is reported instead of silently reading old data.
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+        #define VMBLA_ASAN 1
+    #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(VMBLA_ASAN)
+    #define VMBLA_ASAN 1
+#endif
+
+#if defined(VMBLA_ASAN)
+    #include <sanitizer/asan_interface.h>
+    #define VMBLA_POISON(p, n) ASAN_POISON_MEMORY_REGION ((p), (n))
+    #define VMBLA_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION ((p), (n))
+#else
+    #define VMBLA_POISON(p, n) ((void)(p), (void)(n))
+    #define VMBLA_UNPOISON(p, n) ((void)(p), (void)(n))
+#endif
+
 static inline size_t
 arena_align_up (size_t mem_size, size_t align)
 {
@@ -34,7 +54,8 @@ arena_align_up (size_t mem_size, size_t align)
 bool
 arena_init (arena_t *arena, size_t reserve_size)
 {
-  if (arena == NULL)
+  // a non-NULL base means this arena already owns a reservation; re-initializing would leak it.
+  if (arena == NULL || arena->base != NULL)
     return false;
 
   size_t pageSize = 0;
@@ -73,6 +94,7 @@ arena_init (arena_t *arena, size_t reserve_size)
   arena->reserved = reserve_size;
   arena->committed = 0;
   arena->used = 0;
+  arena->high_water = 0;
 
   return true;
 }
@@ -83,10 +105,15 @@ arena_allocate (arena_t *arena, size_t objSize, size_t align)
   if (arena == NULL || arena->base == NULL || align == 0 || (align & (align - 1)) != 0)
     return NULL;
 
-  if (arena->used > SIZE_MAX - (align - 1)) // check before aligning to prevent wrap around.
+  // align the actual address, not the offset: base is only page-aligned (64 KiB on Windows),
+  // so aligning the offset alone gives a misaligned pointer for larger alignments.
+  uintptr_t baseAddr = (uintptr_t)arena->base;
+  uintptr_t curAddr = baseAddr + arena->used;
+  if (curAddr > UINTPTR_MAX - (align - 1)) // check before aligning to prevent wrap around.
     return NULL;
 
-  size_t startAllocSize = arena_align_up (arena->used, align);
+  uintptr_t alignedAddr = (curAddr + (uintptr_t)(align - 1)) & ~(uintptr_t)(align - 1);
+  size_t startAllocSize = (size_t)(alignedAddr - baseAddr);
 
   // overflow-safe bounds checks.
   if (startAllocSize > arena->reserved || objSize > arena->reserved - startAllocSize)
@@ -117,6 +144,10 @@ arena_allocate (arena_t *arena, size_t objSize, size_t align)
     }
 
   arena->used = endAllocSize;
+  if (endAllocSize > arena->high_water)
+    arena->high_water = endAllocSize;
+
+  VMBLA_UNPOISON (arena->base + startAllocSize, objSize);
   return arena->base + startAllocSize;
 }
 
@@ -127,6 +158,39 @@ arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t ali
     return NULL;
 
   return arena_allocate (arena, count * elem_size, align);
+}
+
+void *
+arena_allocate_zeroed (arena_t *arena, size_t size, size_t align)
+{
+  if (arena == NULL)
+    return NULL;
+
+  // bytes at or above high_water were never handed out since they were committed,
+  // so the OS still guarantees them to be zero; only the part below it needs clearing.
+  size_t dirtyEnd = arena->high_water;
+
+  uint8_t *ptr = (uint8_t *)arena_allocate (arena, size, align);
+  if (ptr == NULL)
+    return NULL;
+
+  size_t start = (size_t)(ptr - arena->base);
+  if (start < dirtyEnd)
+    {
+      size_t dirty = dirtyEnd - start;
+      memset (ptr, 0, dirty < size ? dirty : size);
+    }
+
+  return ptr;
+}
+
+void *
+arena_allocate_array_zeroed (arena_t *arena, size_t count, size_t elem_size, size_t align)
+{
+  if (elem_size != 0 && count > SIZE_MAX / elem_size)
+    return NULL;
+
+  return arena_allocate_zeroed (arena, count * elem_size, align);
 }
 
 void
@@ -145,6 +209,8 @@ arena_trim (arena_t *arena)
       uint8_t *addr = arena->base + keep;
       size_t len = arena->committed - keep;
 
+      VMBLA_UNPOISON (addr, len); // released pages must not keep stale poison for when they come back.
+
 #if defined(_WIN32)
       if (VirtualFree (addr, len, MEM_DECOMMIT) == 0)
         return;
@@ -158,6 +224,9 @@ arena_trim (arena_t *arena)
 #endif
 
       arena->committed = keep;
+      // decommitted pages come back zero-filled, so they count as fresh again.
+      if (arena->high_water > keep)
+        arena->high_water = keep;
     }
 }
 
@@ -170,14 +239,23 @@ arena_mark (arena_t *arena)
   return arena->used;
 }
 
-void
+bool
 arena_restore (arena_t *arena, size_t marked)
 {
-  if (arena == NULL)
-    return;
+  if (arena == NULL || arena->base == NULL || marked > arena->used)
+    return false;
 
-  if (marked <= arena->used)
-    arena->used = marked;
+  size_t freed = arena->used - marked;
+  if (freed != 0)
+    {
+#if defined(VMBLA_DEBUG)
+      memset (arena->base + marked, 0xDD, freed); // makes reads of freed memory easy to spot.
+#endif
+      VMBLA_POISON (arena->base + marked, freed);
+    }
+
+  arena->used = marked;
+  return true;
 }
 
 void
@@ -188,6 +266,7 @@ arena_destroy (arena_t *arena)
 
   if (arena->base != NULL)
     {
+      VMBLA_UNPOISON (arena->base, arena->committed);
 #if defined(_WIN32)
       VirtualFree (arena->base, 0, MEM_RELEASE);
 #else
