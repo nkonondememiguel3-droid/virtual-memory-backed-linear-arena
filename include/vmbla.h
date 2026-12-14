@@ -2,6 +2,7 @@
 #define vmbla_h
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #if defined(_MSC_VER)
@@ -10,22 +11,22 @@
 #define ARENA_ALIGNOF(T) __alignof__ (T)
 #endif
 
-#define ARENA_COMMIT_CHUNK (64 * 1024) // ommit in 64kb steps, not page by page.
+#define ARENA_COMMIT_CHUNK (64 * 1024) // commit in 64kb steps, not page by page.
 
 typedef struct _arena_
 {
-    uint8_t *base;
-    size_t reserved;
-    size_t committed;
-    size_t used;
+  uint8_t *base;    // the beginning of the virtual allocated area.
+  size_t reserved;  // the entire virtual memory reserved.
+  size_t committed; // the memory already committed to the physical RAM.
+  size_t used;      // the memory used in the committed memory.
 } arena_t;
 
 extern bool arena_init (arena_t *arena, size_t reserve_size);
 extern void *arena_allocate (arena_t *arena, size_t size, size_t align);
-void *arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t align);
+extern void *arena_allocate_array (arena_t *arena, size_t count, size_t elem_size, size_t align);
 extern void arena_trim (arena_t *arena);
 extern size_t arena_mark (arena_t *arena);
-extern void arena_restore (arena_t *arena, uint8_t marked);
+extern void arena_restore (arena_t *arena, size_t marked);
 extern void arena_destroy (arena_t *arena);
 
 #define ARENA_PUSH(a, T) ((T *)arena_allocate ((a), sizeof (T), ARENA_ALIGNOF (T)))
