@@ -1,3 +1,7 @@
+/*
+  Author: NKONO NDEME Miguel
+ */
+
 // MAP_ANONYMOUS and madvise are hidden by glibc under strict -std=c99.
 #if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
     #define _DEFAULT_SOURCE

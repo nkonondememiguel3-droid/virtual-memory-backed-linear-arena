@@ -1,3 +1,7 @@
+/*
+  Author: NKONO NDEME Miguel
+ */
+
 #ifndef vmbla_h
 #define vmbla_h
 
@@ -6,9 +10,9 @@
 #include <stdint.h>
 
 #if defined(_MSC_VER)
-#define ARENA_ALIGNOF(T) __alignof (T)
+    #define ARENA_ALIGNOF(T) __alignof (T)
 #else
-#define ARENA_ALIGNOF(T) __alignof__ (T)
+    #define ARENA_ALIGNOF(T) __alignof__ (T)
 #endif
 
 #define ARENA_COMMIT_CHUNK ((size_t)64 * 1024) // commit in 64kb steps, not page by page.
