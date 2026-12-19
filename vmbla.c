@@ -45,10 +45,10 @@
 #endif
 
 static inline size_t
-arena_align_up (size_t mem_size, size_t align)
+arena_align_up (size_t n, size_t align)
 {
   // align must be a power of two.
-  return (mem_size + (align - 1)) & ~(align - 1);
+  return (n + (align - 1)) & ~(align - 1);
 }
 
 bool
