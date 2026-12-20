@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(vmbla LANGUAGES C) # virtual-memory-backed-linear-arena
 
-option(VMBLA_BUILD_TESTS "Build and register the vmbla test program" OFF)
+option(VMBLA_BUILD_TESTS "Build and register the vmbla test program" ON)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -15,7 +15,7 @@ set(VMBLA_WARNINGS
     >
 )
 
-add_library(${PROJECT_NAME} STATIC vmbla.c)
+add_library(${PROJECT_NAME} STATIC vmbla.c arrayStack.c)
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(${PROJECT_NAME} PRIVATE ${VMBLA_WARNINGS})
 
@@ -30,7 +30,8 @@ if(VMBLA_BUILD_TESTS)
     endfunction()
 
     vmbla_add_test(test-vmbla tests/main-test.c)
-    vmbla_add_test(test-hello tests/hello-test.c)
+    # vmbla_add_test(test-hello tests/hello-test.c)
+    vmbla_add_test(test-list tests/arrayStack-test.c)
 
 endif()
 
